@@ -146,16 +146,21 @@ input[type=file]{display:none}
     <div class="row"><input type="text" id="cid" placeholder="Client ID de tu app de Spotify" aria-label="Client ID"></div>
     <div class="row"><button class="go" id="login">Conectar con Spotify</button><button id="logout">Desconectar</button></div>
   </details>
+  <details id="ytcfg">
+    <summary>Buscar en YouTube (clave gratis)</summary>
+    <p class="hint">YouTube exige una clave propia para buscar. Es gratis y alcanza para unas 100 búsquedas al día:</p>
+    <p class="hint">1. Entra en console.cloud.google.com y crea un proyecto.<br>2. En APIs y servicios, Biblioteca, busca "YouTube Data API v3" y pulsa Habilitar.<br>3. En Credenciales, Crear credenciales, Clave de API.<br>4. Recomendado: restringe la clave a tu sitio web (tu dirección de GitHub Pages) y solo a YouTube Data API v3.<br>5. Pégala aquí.</p>
+    <div class="row"><input type="password" id="ytk" placeholder="Clave de la API de YouTube" autocomplete="off" aria-label="Clave de YouTube"><button id="ytsave">Guardar</button></div>
+    <p class="hint" id="ytst"></p>
+  </details>
   <button id="exit">Cerrar sesión</button>
 </section>
 
 <section class="panel spb" id="tab-buscar" hidden>
-  <div id="snone" class="hint">Conecta Spotify en la pestaña Inicio para buscar canciones.</div>
-  <div id="sbox" hidden>
-    <div class="row"><input type="text" id="q" placeholder="Buscar canción o artista en Spotify" aria-label="Buscar en Spotify"><button class="go" id="qb">Buscar</button></div>
-    <p class="hint" style="margin:0 0 6px">Spotify solo reproduce una canción a la vez. La otra pista puede ser YouTube o un archivo.</p>
-    <div id="results"></div>
-  </div>
+  <div class="lsel" role="group" aria-label="Dónde buscar"><button id="src-sp" aria-pressed="true">Spotify</button><button id="src-yt" aria-pressed="false">YouTube</button></div>
+  <div class="row"><input type="text" id="q" placeholder="Buscar canción o artista" aria-label="Buscar canción"><button class="go" id="qb">Buscar</button></div>
+  <p class="hint" id="shint" style="margin:0 0 6px"></p>
+  <div id="results"></div>
 </section>
 
 <section class="panel" id="tab-letra" hidden>
@@ -304,11 +309,16 @@ function loadLink(d,url){
     return;
   }
   if(!y){note('Enlace no válido. Usa un enlace de YouTube o una pista de Spotify.');return}
-  reset(d);d.mode='yt';setInfo(d,'YouTube','Vídeo cargado');
-  dq('yv',d).innerHTML=`<iframe allow="autoplay; encrypted-media" allowfullscreen src="https://www.youtube.com/embed/${y[1]}?enablejsapi=1&playsinline=1&rel=0"></iframe>`;
+  loadYouTube(d,y[1]);
+}
+const cleanTitle=t=>t.replace(/\(.*?\)|\[.*?\]/g,' ').replace(/\b(official|oficial|video|lyrics|letra|audio|hd|4k)\b/gi,' ').replace(/\s+/g,' ').trim();
+function loadYouTube(d,id,title='YouTube',channel='Vídeo cargado',img=''){
+  reset(d);d.mode='yt';setInfo(d,title,channel,img);
+  dq('yv',d).innerHTML=`<iframe allow="autoplay; encrypted-media" allowfullscreen src="https://www.youtube.com/embed/${encodeURIComponent(id)}?enablejsapi=1&playsinline=1&rel=0"></iframe>`;
   const f=dq('yv',d).firstChild;
   f.onload=()=>{f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*');setTimeout(()=>apply(d),500);setTimeout(()=>apply(d),2000)};
-  note('YouTube cargado en la pista '+d.k+'. Su letra se busca a mano en la pestaña Letra.');
+  note('YouTube cargado en la pista '+d.k+'. Pulsa Reproducir.');
+  if(title!=='YouTube'){lyrSel=d.k;lyrFetch(d,()=>lyrSearch(cleanTitle(title)))}
 }
 function loadSpotify(d,tr){
   if(!player||!devId){note('Spotify todavía no está listo. Espera a que diga "Spotify listo" arriba.');return false}
@@ -459,7 +469,7 @@ async function getToken(){
   return store.get('sp_tok');
 }
 function initSpotify(){
-  $('#sbox').hidden=false;$('#snone').hidden=true;$('#cfg').open=false;$('#sps').textContent='Conectando Spotify…';
+  $('#cfg').open=false;$('#sps').textContent='Conectando Spotify…';
   window.onSpotifyWebPlaybackSDKReady=()=>{
     player=new Spotify.Player({name:'Mezclador DJ',getOAuthToken:cb=>getToken().then(cb),volume:.8});
     player.addListener('ready',e=>{devId=e.device_id;$('#sps').textContent='Spotify listo'});
@@ -475,24 +485,55 @@ function initSpotify(){
   };
   const s=document.createElement('script');s.src='https://sdk.scdn.co/spotify-player.js';document.head.appendChild(s);
 }
-async function search(){
-  const text=$('#q').value.trim();if(!text)return;
-  const box=$('#results');box.textContent='Buscando…';
+let src='sp';
+const unesc=t=>{const x=document.createElement('textarea');x.innerHTML=t;return x.value};
+function setSrc(v){
+  src=v;$('#src-sp').setAttribute('aria-pressed',v==='sp');$('#src-yt').setAttribute('aria-pressed',v==='yt');
+  $('#shint').textContent=v==='sp'?'Spotify solo reproduce una canción a la vez. La otra pista puede ser YouTube o un archivo.':'YouTube permite dos canciones a la vez, pero sin graves, medios, agudos, filtro ni velocidad.';
+  $('#results').innerHTML='';
+}
+function resRow(img,title,sub,onA,onB){
+  const row=document.createElement('div');row.className='res';
+  row.innerHTML=`<img alt="" src="${esc(img)}"><div class="t"><b>${esc(title)}</b>${esc(sub)}</div><button class="ba" aria-label="Cargar en pista A">A</button><button class="bb" aria-label="Cargar en pista B">B</button>`;
+  row.querySelector('.ba').onclick=onA;row.querySelector('.bb').onclick=onB;
+  $('#results').appendChild(row);
+}
+async function searchSp(text){
+  const box=$('#results');
+  if(!store.get('sp_tok')){box.textContent='Conecta Spotify en la pestaña Inicio para buscar aquí.';return}
+  box.textContent='Buscando…';
   try{
     const t=await getToken();
     const r=await fetch('https://api.spotify.com/v1/search?type=track&limit=10&q='+encodeURIComponent(text),{headers:{Authorization:'Bearer '+t}});
     const j=await r.json();box.innerHTML='';
     if(!j.tracks||!j.tracks.items.length){box.textContent='Sin resultados.';return}
-    j.tracks.items.forEach(tr=>{
-      const info=toInfo(tr);
-      const row=document.createElement('div');row.className='res';
-      row.innerHTML=`<img alt="" src="${esc(info.img)}"><div class="t"><b>${esc(info.name)}</b>${esc(info.artist)}</div><button class="ba" aria-label="Cargar en pista A">A</button><button class="bb" aria-label="Cargar en pista B">B</button>`;
-      row.querySelector('.ba').onclick=()=>loadSpotify(decks.A,info);
-      row.querySelector('.bb').onclick=()=>loadSpotify(decks.B,info);
-      box.appendChild(row);
-    });
+    j.tracks.items.forEach(tr=>{const i=toInfo(tr);resRow(i.img,i.name,i.artist,()=>loadSpotify(decks.A,i),()=>loadSpotify(decks.B,i))});
   }catch(e){box.textContent='No se pudo buscar. Vuelve a conectar Spotify.'}
 }
+async function searchYt(text){
+  const box=$('#results'),key=store.get('yt_key');
+  if(!key){box.textContent='Para buscar en YouTube pega tu clave en la pestaña Inicio (es gratis).';return}
+  box.textContent='Buscando…';
+  try{
+    const r=await fetch('https://www.googleapis.com/youtube/v3/search?'+new URLSearchParams({part:'snippet',type:'video',videoEmbeddable:'true',videoSyndicated:'true',maxResults:'10',q:text,key}));
+    const j=await r.json();
+    if(j.error){
+      const why=(j.error.errors&&j.error.errors[0]&&j.error.errors[0].reason)||j.error.message;
+      box.textContent=({quotaExceeded:'Se agotó el límite diario de búsquedas de YouTube. Vuelve mañana.',keyInvalid:'La clave de YouTube no es válida.',accessNotConfigured:'Activa "YouTube Data API v3" en tu proyecto de Google Cloud.',ipRefererBlocked:'La clave está restringida y no permite esta dirección web.'}[why])||('Error de YouTube: '+why);
+      return;
+    }
+    box.innerHTML='';
+    if(!j.items||!j.items.length){box.textContent='Sin resultados.';return}
+    j.items.forEach(it=>{
+      const i={id:it.id.videoId,title:unesc(it.snippet.title),channel:unesc(it.snippet.channelTitle),img:(it.snippet.thumbnails.default||{}).url||''};
+      resRow(i.img,i.title,i.channel,()=>loadYouTube(decks.A,i.id,i.title,i.channel,i.img),()=>loadYouTube(decks.B,i.id,i.title,i.channel,i.img));
+    });
+  }catch(e){box.textContent='No se pudo buscar en YouTube. Revisa tu conexión.'}
+}
+function search(){const t=$('#q').value.trim();if(t)(src==='sp'?searchSp:searchYt)(t)}
+$('#src-sp').onclick=()=>setSrc('sp');$('#src-yt').onclick=()=>setSrc('yt');setSrc('sp');
+$('#ytk').value=store.get('yt_key')||'';$('#ytst').textContent=store.get('yt_key')?'Clave guardada en este navegador.':'';
+$('#ytsave').onclick=()=>{const v=$('#ytk').value.trim();if(v){store.set('yt_key',v);$('#ytst').textContent='Clave guardada en este navegador.'}else{store.del('yt_key');$('#ytst').textContent='Clave borrada.'}};
 $('#qb').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
 (async()=>{
   const code=new URLSearchParams(location.search).get('code');
